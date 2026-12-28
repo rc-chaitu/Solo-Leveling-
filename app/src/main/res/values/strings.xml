@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">System Quest</string>
+    <string name="quest_info_title">QUEST INFO</string>
+    <string name="daily_quest_subtitle">[Daily Quest: Strength Training has arrived.]</string>
+    <string name="penalty_quest_subtitle">[PENALTY QUEST: Survive until timer expires.]</string>
+    <string name="goal_heading">GOAL</string>
+    <string name="warning_prefix">WARNING:</string>
+    <string name="warning_body">Failure to complete the daily quest will result in an appropriate penalty.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="cd_hud_background">Holographic dark blue atmospheric background</string>
+    <string name="cd_hunter_crest">System Hunter rank crest emblem</string>
+    <string name="cd_alert_badge">Quest alert icon</string>
+    <string name="cd_quest_checkbox">Exercise completion checkbox</string>
+    <string name="nav_quests">Quests</string>
+    <string name="nav_status">Status</string>
+    <string name="nav_log">Log</string>
+    <string name="nav_system">System</string>
+    <string name="exercise_pushups">Push-ups</string>
+    <string name="exercise_situps">Sit-ups</string>
+    <string name="exercise_squats">Squats</string>
+    <string name="exercise_running">Running</string>
+    <string name="claim_rewards">Claim Rewards</string>
+</resources>

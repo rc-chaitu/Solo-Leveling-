@@ -1,0 +1,6 @@
+{
+  "name": "System Quest",
+  "description": "Solo Leveling inspired daily fitness RPG tracker with live animated HUD themes, automatic level-based color progression (Shadow Monarch purple at Level 100), side-scrolling rep trackers, pedometer step tracking, 4-hour penalty survival quests, achievements, and a configurable 5 AM daily alarm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

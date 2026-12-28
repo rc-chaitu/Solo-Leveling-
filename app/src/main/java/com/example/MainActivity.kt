@@ -1,10 +1,10 @@
 package com.example
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,17 +35,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.signOutFromGoogle
 import com.example.ui.components.HudBackground
 import com.example.ui.components.MonarchAscensionDialog
 import com.example.ui.components.QuestClearedDialog
 import com.example.ui.layout.LocalResponsiveMetrics
 import com.example.ui.layout.ResponsiveMetrics
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QuestScreen
 import com.example.ui.screens.SettingsScreen
@@ -56,30 +69,85 @@ import com.example.ui.theme.SystemQuestTheme
 import com.example.viewmodel.QuestUiState
 import com.example.viewmodel.QuestViewModel
 import com.example.viewmodel.SystemTab
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
-
-    private val viewModel: QuestViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val app = applicationContext as Application
+            var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
+
+            DisposableEffect(Unit) {
+                val auth = runCatching { Firebase.auth }.getOrNull()
+                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                    currentUser = firebaseAuth.currentUser
+                }
+                auth?.addAuthStateListener(listener)
+                onDispose { auth?.removeAuthStateListener(listener) }
+            }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val metrics = ResponsiveMetrics.fromConstraints(maxWidth, maxHeight)
 
                 CompositionLocalProvider(LocalResponsiveMetrics provides metrics) {
-                    SystemQuestTheme(
-                        playerLevel = state.profile.level,
-                        scaleFactor = metrics.scaleFactor,
-                    ) {
-                        HudBackground(
-                            penaltyMode = state.quest.penaltyActive,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            SystemQuestShell(state = state, viewModel = viewModel)
+                    val user = currentUser
+                    if (user == null) {
+                        SystemQuestTheme(playerLevel = 1, scaleFactor = metrics.scaleFactor) {
+                            HudBackground(penaltyMode = false, modifier = Modifier.fillMaxSize()) {
+                                AuthScreen(
+                                    onAuthSuccess = {
+                                        currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        val uid = user.uid
+                        key(uid) {
+                            val factory = remember(uid) {
+                                viewModelFactory {
+                                    initializer {
+                                        QuestViewModel(
+                                            application = app,
+                                            userId = uid,
+                                            accountDisplayName = user.displayName,
+                                            accountEmail = user.email,
+                                        )
+                                    }
+                                }
+                            }
+                            val vm: QuestViewModel = viewModel(key = uid, factory = factory)
+                            val state by vm.uiState.collectAsStateWithLifecycle()
+                            val context = LocalContext.current
+                            val scope = rememberCoroutineScope()
+                            val credentialManager = remember(context) { CredentialManager.create(context) }
+
+                            SystemQuestTheme(
+                                playerLevel = state.profile.level,
+                                scaleFactor = metrics.scaleFactor,
+                            ) {
+                                HudBackground(
+                                    penaltyMode = state.quest.penaltyActive,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    SystemQuestShell(
+                                        state = state,
+                                        viewModel = vm,
+                                        onSignOut = {
+                                            signOutFromGoogle(
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                onComplete = { currentUser = null },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -92,6 +160,7 @@ class MainActivity : ComponentActivity() {
 private fun SystemQuestShell(
     state: QuestUiState,
     viewModel: QuestViewModel,
+    onSignOut: () -> Unit,
 ) {
     val palette = LocalLevelPalette.current
     val metrics = LocalResponsiveMetrics.current
@@ -170,6 +239,7 @@ private fun SystemQuestShell(
                             onUpdateAlarm = viewModel::updateAlarm,
                             onStartFreshDay = viewModel::startFreshDayForTesting,
                             onResetProgress = viewModel::resetAllProgress,
+                            onSignOut = onSignOut,
                         )
                     }
                 }

@@ -1,24 +1,54 @@
 package com.example.data
 
 import android.content.Context
+import com.example.security.AesGcmDataCipher
+import com.example.security.DataCipher
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Fast, login-free, crash-proof local persistence for System Quest using SharedPreferences + org.json.
+ * Per-account encrypted persistence for System Quest.
+ *
+ * Every profile, daily quest, and workout log blob is encrypted with AES-256-GCM (Android Keystore
+ * on device) and authenticated with the signed-in Google account UID as GCM AAD so one account
+ * can never read or tamper with another account's encrypted records.
  */
-class LocalQuestStore(context: Context) {
+class LocalQuestStore(
+    context: Context,
+    private val userId: String = "default_local",
+    private val cipher: DataCipher = AesGcmDataCipher.forAndroidKeystoreOrTestFallback(userId),
+) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val accountHash = AesGcmDataCipher.sha256HexPrefix(userId)
+    private val prefs = context.applicationContext.getSharedPreferences(
+        "${PREFS_PREFIX}_$accountHash",
+        Context.MODE_PRIVATE,
+    )
 
-    fun loadProfile(): UserProfile {
-        val raw = prefs.getString(KEY_PROFILE, null) ?: return UserProfile()
+    val encryptionLabel: String get() = cipher.algorithmLabel
+    val isHardwareKeystore: Boolean get() = cipher.isHardwareKeystore
+
+    /** Raw stored value (encrypted ciphertext) exposed solely for security verification tests. */
+    fun rawEncryptedEntryForVerification(key: String): String? = prefs.getString(key, null)
+
+    private fun putEncrypted(key: String, json: String) {
+        val ciphertext = cipher.encrypt(json, associatedUserId = userId)
+        prefs.edit().putString(key, ciphertext).apply()
+    }
+
+    private fun getDecrypted(key: String): String? {
+        val stored = prefs.getString(key, null) ?: return null
+        return cipher.decrypt(stored, associatedUserId = userId)
+    }
+
+    fun loadProfile(defaultHunterName: String = "Shadow Candidate"): UserProfile {
+        val raw = getDecrypted(KEY_PROFILE) ?: return UserProfile(hunterName = defaultHunterName)
         return runCatching {
             val o = JSONObject(raw)
             val s = o.optJSONObject("stats")
             UserProfile(
-                hunterName = o.optString("hunterName", "Shadow Candidate"),
-                level = o.optInt("level", 1).coerceAtLeast(1),
+                hunterName = o.optString("hunterName", defaultHunterName),
+                level = o.optInt("level", 1).coerceIn(1, QuestMath.MAX_LEVEL),
                 currentXp = o.optLong("currentXp", 0L).coerceAtLeast(0L),
                 streak = o.optInt("streak", 0).coerceAtLeast(0),
                 bestStreak = o.optInt("bestStreak", 0).coerceAtLeast(0),
@@ -55,7 +85,7 @@ class LocalQuestStore(context: Context) {
                 },
                 monarchAscensionShown = o.optBoolean("monarchAscensionShown", false),
             )
-        }.getOrDefault(UserProfile())
+        }.getOrDefault(UserProfile(hunterName = defaultHunterName))
     }
 
     fun saveProfile(profile: UserProfile) {
@@ -93,15 +123,12 @@ class LocalQuestStore(context: Context) {
             put("unlockedBadgeIds", JSONArray().apply { profile.unlockedBadgeIds.forEach { put(it) } })
             put("monarchAscensionShown", profile.monarchAscensionShown)
         }
-        prefs.edit().putString(KEY_PROFILE, o.toString()).apply()
+        putEncrypted(KEY_PROFILE, o.toString())
     }
 
     fun loadQuest(profile: UserProfile): DailyQuest {
         val today = QuestMath.todayKey()
-        val raw = prefs.getString(KEY_QUEST, null)
-        if (raw == null) {
-            return freshQuestForToday(today, profile)
-        }
+        val raw = getDecrypted(KEY_QUEST) ?: return freshQuestForToday(today, profile)
         return runCatching {
             val o = JSONObject(raw)
             val savedDate = o.optString("dateKey", today)
@@ -173,11 +200,11 @@ class LocalQuestStore(context: Context) {
             )
             put("penaltyOutcome", quest.penaltyOutcome ?: JSONObject.NULL)
         }
-        prefs.edit().putString(KEY_QUEST, o.toString()).apply()
+        putEncrypted(KEY_QUEST, o.toString())
     }
 
     fun loadLogs(): List<QuestLogEntry> {
-        val raw = prefs.getString(KEY_LOGS, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_LOGS) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             List(arr.length()) { idx ->
@@ -218,7 +245,7 @@ class LocalQuestStore(context: Context) {
                 )
             }
         }
-        prefs.edit().putString(KEY_LOGS, arr.toString()).apply()
+        putEncrypted(KEY_LOGS, arr.toString())
     }
 
     fun resetAll() {
@@ -234,9 +261,9 @@ class LocalQuestStore(context: Context) {
     )
 
     companion object {
-        private const val PREFS_NAME = "system_quest_solo_store_v1"
-        private const val KEY_PROFILE = "profile_json"
-        private const val KEY_QUEST = "quest_json"
-        private const val KEY_LOGS = "logs_json"
+        private const val PREFS_PREFIX = "system_quest_enc_v1"
+        const val KEY_PROFILE = "profile_enc"
+        const val KEY_QUEST = "quest_enc"
+        const val KEY_LOGS = "logs_enc"
     }
 }

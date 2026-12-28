@@ -43,12 +43,21 @@ data class QuestUiState(
     val pendingIncreaseDraft: QuotaDraft? = null,
     val levelUpCongratsMessage: String? = null,
     val statusBanner: String? = null,
+    // Google account & encryption status
+    val accountEmail: String? = null,
+    val accountDisplayName: String? = null,
+    val encryptionLabel: String = "AES-256-GCM · Android Keystore",
 )
 
-class QuestViewModel(application: Application) : AndroidViewModel(application) {
+class QuestViewModel @JvmOverloads constructor(
+    application: Application,
+    val userId: String = "default_local",
+    val accountDisplayName: String? = null,
+    val accountEmail: String? = null,
+) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val store = LocalQuestStore(appContext)
+    private val store = LocalQuestStore(appContext, userId = userId)
     val pedometerController = PedometerController(appContext, viewModelScope)
 
     private val _uiState = MutableStateFlow(QuestUiState())
@@ -57,7 +66,8 @@ class QuestViewModel(application: Application) : AndroidViewModel(application) {
     private var penaltyTimerJob: Job? = null
 
     init {
-        val rawProfile = store.loadProfile()
+        val defaultName = accountDisplayName?.takeIf { it.isNotBlank() } ?: "Shadow Candidate"
+        val rawProfile = store.loadProfile(defaultHunterName = defaultName)
         val rawLogs = store.loadLogs()
         val (reconciledProfile, autoUnlocked) = AchievementsCatalog.reconcile(rawProfile)
         val loadedLogs = if (autoUnlocked.isNotEmpty()) {
@@ -82,6 +92,9 @@ class QuestViewModel(application: Application) : AndroidViewModel(application) {
             quest = loadedQuest,
             logs = loadedLogs,
             showMonarchAscensionDialog = shouldShowMonarch,
+            accountEmail = accountEmail,
+            accountDisplayName = accountDisplayName,
+            encryptionLabel = store.encryptionLabel,
         )
         runCatching {
             QuestAlarmManager.scheduleDailyAlarm(
@@ -588,6 +601,9 @@ class QuestViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = QuestUiState(
             profile = freshProfile,
             quest = freshQuest,
+            accountEmail = accountEmail,
+            accountDisplayName = accountDisplayName,
+            encryptionLabel = store.encryptionLabel,
             statusBanner = "System reset. Your journey begins again at Level 1.",
         )
     }

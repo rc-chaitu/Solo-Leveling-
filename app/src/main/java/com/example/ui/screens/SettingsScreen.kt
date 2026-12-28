@@ -26,9 +26,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +79,7 @@ fun SettingsScreen(
     onUpdateAlarm: (Boolean, Int, Int) -> Unit,
     onStartFreshDay: () -> Unit,
     onResetProgress: () -> Unit,
+    onSignOut: () -> Unit = {},
 ) {
     val palette = LocalLevelPalette.current
     val metrics = LocalResponsiveMetrics.current
@@ -117,6 +120,36 @@ fun SettingsScreen(
             modifier = Modifier.responsiveWidth(),
             verticalArrangement = Arrangement.spacedBy(metrics.sectionSpacing),
         ) {
+            // Google Account & Encrypted Storage Status
+            ChamferedHudFrame(penaltyMode = false, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(metrics.cardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Lock, contentDescription = "Encryption active", tint = palette.cleared)
+                        Text("ACCOUNT & ENCRYPTION", style = MaterialTheme.typography.titleLarge, color = palette.iceHighlight)
+                    }
+                    Text(
+                        text = state.accountEmail ?: state.accountDisplayName ?: "Signed in with Google",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.iceHighlight,
+                    )
+                    Text(
+                        text = "${state.encryptionLabel} · Per-account isolated",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.cleared,
+                    )
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        shape = CutCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sign Out")
+                    }
+                }
+            }
+
             // Player & Daily Quota Editor
             ChamferedHudFrame(penaltyMode = false, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(metrics.cardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {

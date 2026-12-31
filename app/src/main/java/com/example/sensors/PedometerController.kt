@@ -49,11 +49,15 @@ class PedometerController(
     private val _state = MutableStateFlow(
         PedometerSessionState(sensorAvailable = stepSensor != null)
     )
-    val state: StateFlow<PedometerSessionState> = _state.asStateFlow()
+    val state: StateFlow<PedometerSessionState> = PedometerServiceState.state
 
     private var timerJob: Job? = null
     private var baselineSteps: Float? = null
     private var accumulatedStepsBeforePause: Long = 0L
+
+    init {
+        PedometerServiceState.update { it.copy(sensorAvailable = stepSensor != null) }
+    }
 
     fun hasActivityPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -66,15 +70,15 @@ class PedometerController(
         }
     }
 
-    fun start() {
+    fun start(remainingGoalMeters: Long = Long.MAX_VALUE) {
         if (!hasActivityPermission()) {
-            _state.update {
+            PedometerServiceState.update {
                 it.copy(errorMessage = "Physical activity permission is needed for live pedometer steps. You can log steps/km manually below.")
             }
             return
         }
         if (stepSensor == null || sensorManager == null) {
-            _state.update {
+            PedometerServiceState.update {
                 it.copy(
                     sensorAvailable = false,
                     errorMessage = "No hardware pedometer sensor detected on this device. Use manual step controls below.",
@@ -82,31 +86,23 @@ class PedometerController(
             }
             return
         }
-        if (_state.value.isTracking && !_state.value.isPaused) return
+        if (PedometerServiceState.state.value.isTracking && !PedometerServiceState.state.value.isPaused) return
 
-        baselineSteps = null
-        _state.update { it.copy(isTracking = true, isPaused = false, errorMessage = null) }
-        sensorManager.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_UI)
-        startTimer()
+        PedometerTrackingService.sendAction(
+            context = appContext,
+            action = PedometerTrackingService.ACTION_START,
+            remainingGoalMeters = remainingGoalMeters,
+        )
     }
 
     fun pause() {
-        if (!_state.value.isTracking || _state.value.isPaused) return
-        sensorManager?.unregisterListener(this)
-        timerJob?.cancel()
-        timerJob = null
-        accumulatedStepsBeforePause = _state.value.sessionSteps
-        baselineSteps = null
-        _state.update { it.copy(isPaused = true) }
+        if (!PedometerServiceState.state.value.isTracking || PedometerServiceState.state.value.isPaused) return
+        PedometerTrackingService.sendAction(appContext, PedometerTrackingService.ACTION_PAUSE)
     }
 
     fun resume() {
-        if (!_state.value.isTracking || !_state.value.isPaused) return
-        if (!hasActivityPermission() || stepSensor == null || sensorManager == null) return
-        baselineSteps = null
-        _state.update { it.copy(isPaused = false, errorMessage = null) }
-        sensorManager.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_UI)
-        startTimer()
+        if (!PedometerServiceState.state.value.isTracking || !PedometerServiceState.state.value.isPaused) return
+        PedometerTrackingService.sendAction(appContext, PedometerTrackingService.ACTION_RESUME)
     }
 
     fun stopListeningOnly() {
@@ -116,8 +112,10 @@ class PedometerController(
     }
 
     fun finishAndConsume(): Pair<Long, Long> {
-        val steps = _state.value.sessionSteps.coerceAtLeast(0L)
-        val meters = _state.value.estimatedMeters.coerceAtLeast(0L)
+        val current = PedometerServiceState.state.value
+        val steps = current.sessionSteps.coerceAtLeast(0L)
+        val meters = current.estimatedMeters.coerceAtLeast(0L)
+        PedometerTrackingService.sendAction(appContext, PedometerTrackingService.ACTION_STOP)
         reset()
         return steps to meters
     }
@@ -128,6 +126,7 @@ class PedometerController(
         timerJob = null
         baselineSteps = null
         accumulatedStepsBeforePause = 0L
+        PedometerServiceState.reset(sensorAvailable = stepSensor != null)
         _state.value = PedometerSessionState(sensorAvailable = stepSensor != null)
     }
 

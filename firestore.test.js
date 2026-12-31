@@ -1,165 +1,123 @@
-const {
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
-} = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
+} from "@firebase/rules-unit-testing";
+
+const DATABASE_ID = "ai-studio-android-e1462bd2-887c-44e0-9a43-6a6b4b21bd47";
+const PROJECT_ID = "gen-lang-client-0993599395";
+const RULES = fs.readFileSync("firestore.rules", "utf8");
+
+function validBackupPayload(userId, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  return {
+    userId,
+    saltBase64: "MDEyMzQ1Njc4OWFiY2RlZg==",
+    kdfIterations: 256000,
+    keyVersion: 1,
+    schemaVersion: 1,
+    profileCipher: "e2e:v1:cHJvZmlsZV9jaXBoZXJ0ZXh0",
+    questCipher: "e2e:v1:cXVlc3RfY2lwaGVydGV4dA==",
+    logsCipher: "e2e:v1:bG9nc19jaXBoZXJ0ZXh0",
+    customExercisesCipher: "e2e:v1:Y3VzdG9tX2NpcGhlcnRleHQ=",
+    weeklyBossCipher: "e2e:v1:Ym9zc19jaXBoZXJ0ZXh0",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_123";
-const BOB_UID = "bob_456";
 
-const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
-const emulatorPort = parseInt(emulatorPortStr, 10);
-
-function validProfile(uid, ts) {
-  return {
-    userId: uid,
-    displayName: "Sung Jinwoo",
-    level: 1,
-    currentXp: 0,
-    rank: "E",
-    unspentPoints: 0,
-    strength: 0,
-    vitality: 0,
-    agility: 0,
-    endurance: 0,
-    sense: 0,
-    currentStreak: 0,
-    longestStreak: 0,
-    totalPushUps: 0,
-    totalSitUps: 0,
-    totalSquats: 0,
-    totalRunMeters: 0,
-    targetPushUps: 100,
-    targetSitUps: 100,
-    targetSquats: 100,
-    targetRunMeters: 10000,
-    penaltyModeEnabled: true,
-    soundHapticsEnabled: true,
-    alarmEnabled: true,
-    alarmHour: 5,
-    alarmMinute: 0,
-    penaltiesSurvived: 0,
-    createdAt: ts,
-    updatedAt: ts,
-  };
-}
-
-function validQuest(dateKey, ts) {
-  return {
-    dateKey,
-    pushUps: 0,
-    sitUps: 0,
-    squats: 0,
-    runMeters: 0,
-    stepsCount: 0,
-    questStarted: false,
-    targetPushUps: 100,
-    targetSitUps: 100,
-    targetSquats: 100,
-    targetRunMeters: 10000,
-    status: "ACTIVE",
-    rewardClaimed: false,
-    xpEarned: 0,
-    createdAt: ts,
-    updatedAt: ts,
-  };
-}
-
-before(async () => {
-  const rules = fs.readFileSync("./firestore.rules", "utf8");
+test.before(async () => {
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      rules,
-      host: emulatorHost,
-      port: emulatorPort,
+      rules: RULES,
+      host: "127.0.0.1",
+      port: 8085,
     },
   });
 });
 
-after(async () => {
+test.after(async () => {
   if (testEnv) {
     await testEnv.cleanup();
   }
 });
 
-beforeEach(async () => {
-  if (testEnv) {
-    await testEnv.clearFirestore();
-  }
+test.beforeEach(async () => {
+  await testEnv.clearFirestore();
 });
 
-test("Unauthenticated access denied across all collections", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const ts = new Date(Date.now() - 1000);
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID, ts)));
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("quests").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("penalties").get());
+test("denies unauthenticated read and write", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+  const ref = unauthDb.collection("users").doc("alice").collection("backup").doc("state");
+  await assertFails(ref.get());
+  await assertFails(ref.set(validBackupPayload("alice")));
 });
 
-test("Owner profile supports 0-based stats, alarm config, and quota streak reset", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
-
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID, created)));
+test("denies cross-user read and write", async () => {
+  const aliceDb = testEnv.authenticatedContext("alice").firestore(DATABASE_ID);
+  const bobDb = testEnv.authenticatedContext("bob").firestore(DATABASE_ID);
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      alarmEnabled: true,
-      alarmHour: 6,
-      alarmMinute: 30,
-      targetPushUps: 80,
-      currentStreak: 0,
-      updatedAt: updated,
+    aliceDb.collection("users").doc("alice").collection("backup").doc("state").set(validBackupPayload("alice"))
+  );
+  await assertFails(
+    bobDb.collection("users").doc("alice").collection("backup").doc("state").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc("alice").collection("backup").doc("state").set(validBackupPayload("alice"))
+  );
+});
+
+test("allows owner to create, update, read, and delete valid encrypted backup", async () => {
+  const aliceDb = testEnv.authenticatedContext("alice").firestore(DATABASE_ID);
+  const ref = aliceDb.collection("users").doc("alice").collection("backup").doc("state");
+  const initial = validBackupPayload("alice");
+  await assertSucceeds(ref.set(initial));
+  const snap = await assertSucceeds(ref.get());
+  assert.equal(snap.exists, true);
+
+  await assertSucceeds(
+    ref.update({
+      profileCipher: "e2e:v1:dXBkYXRlZF9wcm9maWxl",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(ref.delete());
+});
+
+test("rejects low kdfIterations, ghost fields, oversized ciphertext, and future timestamps", async () => {
+  const aliceDb = testEnv.authenticatedContext("alice").firestore(DATABASE_ID);
+  const ref = aliceDb.collection("users").doc("alice").collection("backup").doc("state");
+
+  await assertFails(ref.set(validBackupPayload("alice", { kdfIterations: 10000 })));
+  await assertFails(ref.set(validBackupPayload("alice", { extraGhostField: "nope" })));
+  await assertFails(ref.set(validBackupPayload("alice", { profileCipher: "x".repeat(200001) })));
+  await assertFails(
+    ref.set(validBackupPayload("alice", { updatedAt: new Date(Date.now() + 3600 * 1000) }))
+  );
+});
+
+test("rejects mutating immutable userId or createdAt on update", async () => {
+  const aliceDb = testEnv.authenticatedContext("alice").firestore(DATABASE_ID);
+  const ref = aliceDb.collection("users").doc("alice").collection("backup").doc("state");
+  await assertSucceeds(ref.set(validBackupPayload("alice")));
+
+  await assertFails(
+    ref.update({
+      userId: "bob",
+      updatedAt: new Date(Date.now() - 500),
     })
   );
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      alarmHour: 25,
-      updatedAt: updated,
+    ref.update({
+      createdAt: new Date(Date.now() - 100000),
+      updatedAt: new Date(Date.now() - 500),
     })
   );
-});
-
-test("Quest supports start flag, pedometer steps, and quota clamping update", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
-
-  const ref = aliceDb.collection("users").doc(ALICE_UID).collection("quests").doc("2026-12-24");
-  await assertSucceeds(ref.set(validQuest("2026-12-24", created)));
-  await assertSucceeds(ref.update({ questStarted: true, updatedAt: updated }));
-  await assertSucceeds(ref.update({ runMeters: 3040, stepsCount: 4000, updatedAt: updated }));
-  await assertSucceeds(ref.update({ targetPushUps: 50, pushUps: 50, status: "ACTIVE", updatedAt: updated }));
-});
-
-test("Penalty supports calisthenics task updates and terminal state lock", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const resolved = new Date(Date.now() - 1000);
-
-  const ref = aliceDb.collection("users").doc(ALICE_UID).collection("penalties").doc("penalty_2026-12-23");
-  await assertSucceeds(
-    ref.set({
-      sourceDateKey: "2026-12-23",
-      status: "ACTIVE",
-      durationSeconds: 14400,
-      deadlineAtMs: Date.now() + 14400000,
-      burpees: 0,
-      plankSeconds: 0,
-      mountainClimbers: 0,
-      jumpingJacks: 0,
-      startedAt: created,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-  await assertSucceeds(ref.update({ burpees: 25, plankSeconds: 90, updatedAt: resolved }));
-  await assertSucceeds(ref.update({ status: "SURVIVED", resolvedAt: resolved, updatedAt: resolved }));
-  await assertFails(ref.update({ burpees: 50, updatedAt: resolved }));
 });

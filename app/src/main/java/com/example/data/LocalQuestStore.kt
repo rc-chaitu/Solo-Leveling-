@@ -84,6 +84,7 @@ class LocalQuestStore(
                     }
                 },
                 monarchAscensionShown = o.optBoolean("monarchAscensionShown", false),
+                bossesDefeatedCount = o.optInt("bossesDefeatedCount", 0).coerceAtLeast(0),
             )
         }.getOrDefault(UserProfile(hunterName = defaultHunterName))
     }
@@ -122,6 +123,7 @@ class LocalQuestStore(
             put("alarmMinute", profile.alarmMinute)
             put("unlockedBadgeIds", JSONArray().apply { profile.unlockedBadgeIds.forEach { put(it) } })
             put("monarchAscensionShown", profile.monarchAscensionShown)
+            put("bossesDefeatedCount", profile.bossesDefeatedCount)
         }
         putEncrypted(KEY_PROFILE, o.toString())
     }
@@ -248,6 +250,116 @@ class LocalQuestStore(
         putEncrypted(KEY_LOGS, arr.toString())
     }
 
+    fun loadCustomExercises(): List<CustomExercise> {
+        val raw = getDecrypted(KEY_CUSTOM_EXERCISES) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx ->
+                val o = arr.getJSONObject(idx)
+                CustomExercise(
+                    id = o.getString("id"),
+                    name = o.getString("name"),
+                    targetReps = o.optLong("targetReps", 20L).coerceAtLeast(1L),
+                    currentReps = o.optLong("currentReps", 0L).coerceAtLeast(0L),
+                    unit = o.optString("unit", "reps").ifBlank { "reps" },
+                    step = o.optLong("step", 5L).coerceAtLeast(1L),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomExercises(exercises: List<CustomExercise>) {
+        val arr = JSONArray().apply {
+            exercises.take(30).forEach { e ->
+                put(
+                    JSONObject().apply {
+                        put("id", e.id)
+                        put("name", e.name)
+                        put("targetReps", e.targetReps)
+                        put("currentReps", e.currentReps)
+                        put("unit", e.unit)
+                        put("step", e.step)
+                    }
+                )
+            }
+        }
+        putEncrypted(KEY_CUSTOM_EXERCISES, arr.toString())
+    }
+
+    fun loadWeeklyBoss(profile: UserProfile): WeeklyBossChallenge {
+        val currentWeek = QuestMath.currentWeekKey()
+        val raw = getDecrypted(KEY_WEEKLY_BOSS) ?: return QuestMath.generateWeeklyBoss(profile.level, currentWeek)
+        return runCatching {
+            val o = JSONObject(raw)
+            val savedWeek = o.optString("weekKey", "")
+            if (savedWeek != currentWeek) {
+                return QuestMath.generateWeeklyBoss(profile.level, currentWeek)
+            }
+            WeeklyBossChallenge(
+                weekKey = currentWeek,
+                bossName = o.optString("bossName", "Shadow Goblin Chief"),
+                rankCode = o.optString("rankCode", profile.rank.code),
+                targetPushUps = o.optLong("targetPushUps", 250L).coerceAtLeast(1L),
+                targetSitUps = o.optLong("targetSitUps", 250L).coerceAtLeast(1L),
+                targetSquats = o.optLong("targetSquats", 300L).coerceAtLeast(1L),
+                targetRunMeters = o.optLong("targetRunMeters", 15_000L).coerceAtLeast(500L),
+                progressPushUps = o.optLong("progressPushUps", 0L).coerceAtLeast(0L),
+                progressSitUps = o.optLong("progressSitUps", 0L).coerceAtLeast(0L),
+                progressSquats = o.optLong("progressSquats", 0L).coerceAtLeast(0L),
+                progressRunMeters = o.optLong("progressRunMeters", 0L).coerceAtLeast(0L),
+                bonusXp = o.optLong("bonusXp", 450L).coerceAtLeast(100L),
+                bonusStatPoints = o.optInt("bonusStatPoints", 4).coerceAtLeast(1),
+                defeated = o.optBoolean("defeated", false),
+            )
+        }.getOrElse { QuestMath.generateWeeklyBoss(profile.level, currentWeek) }
+    }
+
+    fun saveWeeklyBoss(boss: WeeklyBossChallenge) {
+        val o = JSONObject().apply {
+            put("weekKey", boss.weekKey)
+            put("bossName", boss.bossName)
+            put("rankCode", boss.rankCode)
+            put("targetPushUps", boss.targetPushUps)
+            put("targetSitUps", boss.targetSitUps)
+            put("targetSquats", boss.targetSquats)
+            put("targetRunMeters", boss.targetRunMeters)
+            put("progressPushUps", boss.progressPushUps)
+            put("progressSitUps", boss.progressSitUps)
+            put("progressSquats", boss.progressSquats)
+            put("progressRunMeters", boss.progressRunMeters)
+            put("bonusXp", boss.bonusXp)
+            put("bonusStatPoints", boss.bonusStatPoints)
+            put("defeated", boss.defeated)
+        }
+        putEncrypted(KEY_WEEKLY_BOSS, o.toString())
+    }
+
+    fun exportSnapshot(defaultProfile: UserProfile): PlaintextBackupSnapshot {
+        val profileJson = getDecrypted(KEY_PROFILE) ?: run {
+            saveProfile(defaultProfile)
+            getDecrypted(KEY_PROFILE) ?: "{}"
+        }
+        val questJson = getDecrypted(KEY_QUEST) ?: "{}"
+        val logsJson = getDecrypted(KEY_LOGS) ?: "[]"
+        val customJson = getDecrypted(KEY_CUSTOM_EXERCISES) ?: "[]"
+        val bossJson = getDecrypted(KEY_WEEKLY_BOSS) ?: "{}"
+        return PlaintextBackupSnapshot(
+            profileJson = profileJson,
+            questJson = questJson,
+            logsJson = logsJson,
+            customExercisesJson = customJson,
+            weeklyBossJson = bossJson,
+        )
+    }
+
+    fun importSnapshot(snapshot: PlaintextBackupSnapshot) {
+        putEncrypted(KEY_PROFILE, snapshot.profileJson)
+        putEncrypted(KEY_QUEST, snapshot.questJson)
+        putEncrypted(KEY_LOGS, snapshot.logsJson)
+        putEncrypted(KEY_CUSTOM_EXERCISES, snapshot.customExercisesJson)
+        putEncrypted(KEY_WEEKLY_BOSS, snapshot.weeklyBossJson)
+    }
+
     fun resetAll() {
         prefs.edit().clear().apply()
     }
@@ -265,5 +377,7 @@ class LocalQuestStore(
         const val KEY_PROFILE = "profile_enc"
         const val KEY_QUEST = "quest_enc"
         const val KEY_LOGS = "logs_enc"
+        const val KEY_CUSTOM_EXERCISES = "custom_exercises_enc"
+        const val KEY_WEEKLY_BOSS = "weekly_boss_enc"
     }
 }

@@ -1,6 +1,7 @@
 package com.example.data
 
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -88,6 +89,7 @@ data class UserProfile(
     // Automated achievement & Level 100 ascension tracking
     val unlockedBadgeIds: Set<String> = emptySet(),
     val monarchAscensionShown: Boolean = false,
+    val bossesDefeatedCount: Int = 0,
 ) {
     val rank: HunterRank get() = HunterRank.forLevel(level)
     val isMonarchOfStrength: Boolean get() = level >= QuestMath.MAX_LEVEL
@@ -169,6 +171,51 @@ data class QuestLogEntry(
     val xpEarned: Long = 0L,
 )
 
+data class CustomExercise(
+    val id: String,
+    val name: String,
+    val targetReps: Long,
+    val currentReps: Long = 0L,
+    val unit: String = "reps",
+    val step: Long = 5L,
+) {
+    val isCompleted: Boolean get() = currentReps >= targetReps
+    val progress: Float get() = (currentReps.toFloat() / targetReps.coerceAtLeast(1L)).coerceIn(0f, 1f)
+}
+
+data class WeeklyBossChallenge(
+    val weekKey: String,
+    val bossName: String,
+    val rankCode: String,
+    val targetPushUps: Long,
+    val targetSitUps: Long,
+    val targetSquats: Long,
+    val targetRunMeters: Long,
+    val progressPushUps: Long = 0L,
+    val progressSitUps: Long = 0L,
+    val progressSquats: Long = 0L,
+    val progressRunMeters: Long = 0L,
+    val bonusXp: Long,
+    val bonusStatPoints: Int,
+    val defeated: Boolean = false,
+) {
+    val allTargetsComplete: Boolean
+        get() = progressPushUps >= targetPushUps &&
+            progressSitUps >= targetSitUps &&
+            progressSquats >= targetSquats &&
+            progressRunMeters >= targetRunMeters
+
+    val bossHpRemainingFraction: Float
+        get() {
+            val p1 = (progressPushUps.toFloat() / targetPushUps.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            val p2 = (progressSitUps.toFloat() / targetSitUps.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            val p3 = (progressSquats.toFloat() / targetSquats.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            val p4 = (progressRunMeters.toFloat() / targetRunMeters.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            val dealt = (p1 + p2 + p3 + p4) / 4f
+            return (1f - dealt).coerceIn(0f, 1f)
+        }
+}
+
 data class RewardSummary(
     val xpGained: Long,
     val statPointsGained: Int,
@@ -199,6 +246,65 @@ object QuestMath {
 
     fun todayKey(nowMs: Long = System.currentTimeMillis()): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+
+    /** ISO week key (Monday start) so weekly bosses automatically reset every Monday. */
+    fun currentWeekKey(nowMs: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance(Locale.US).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            minimalDaysInFirstWeek = 4
+            timeInMillis = nowMs
+        }
+        val year = if (cal.get(Calendar.MONTH) == Calendar.JANUARY && cal.get(Calendar.WEEK_OF_YEAR) >= 52) {
+            cal.get(Calendar.YEAR) - 1
+        } else if (cal.get(Calendar.MONTH) == Calendar.DECEMBER && cal.get(Calendar.WEEK_OF_YEAR) == 1) {
+            cal.get(Calendar.YEAR) + 1
+        } else {
+            cal.get(Calendar.YEAR)
+        }
+        val week = cal.get(Calendar.WEEK_OF_YEAR)
+        return String.format(Locale.US, "%04d-W%02d", year, week)
+    }
+
+    /** Generates an auto-scaled Weekly Boss Challenge based on the player's current level. */
+    fun generateWeeklyBoss(level: Int, weekKey: String = currentWeekKey()): WeeklyBossChallenge {
+        val safeLevel = level.coerceIn(1, MAX_LEVEL)
+        val scale = 1.0 + (safeLevel - 1) * 0.045
+        val rank = HunterRank.forLevel(safeLevel)
+        val bossName = when {
+            safeLevel >= 100 -> "Sovereign Titan"
+            safeLevel >= 80 -> "Ashborn Sentinel"
+            safeLevel >= 65 -> "Crimson Warlord"
+            safeLevel >= 45 -> "Ice Bear Alpha"
+            safeLevel >= 25 -> "Iron Golem Captain"
+            safeLevel >= 10 -> "Steel Fang Lycan"
+            else -> "Shadow Goblin Chief"
+        }
+        val targetPushUps = ((250 * scale) / 10).toLong() * 10L
+        val targetSitUps = ((250 * scale) / 10).toLong() * 10L
+        val targetSquats = ((300 * scale) / 10).toLong() * 10L
+        val targetRunMeters = ((15_000 * (1.0 + (safeLevel - 1) * 0.02)) / 500).toLong() * 500L
+        val bonusXp = 450L + (safeLevel * 25L)
+        val bonusStats = 4 + (safeLevel / 20)
+
+        return WeeklyBossChallenge(
+            weekKey = weekKey,
+            bossName = bossName,
+            rankCode = rank.code,
+            targetPushUps = targetPushUps.coerceAtLeast(250L),
+            targetSitUps = targetSitUps.coerceAtLeast(250L),
+            targetSquats = targetSquats.coerceAtLeast(300L),
+            targetRunMeters = targetRunMeters.coerceAtLeast(15_000L),
+            bonusXp = bonusXp,
+            bonusStatPoints = bonusStats,
+        )
+    }
+
+    fun daysUntilNextMonday(nowMs: Long = System.currentTimeMillis()): Int {
+        val cal = Calendar.getInstance(Locale.US).apply { timeInMillis = nowMs }
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val daysFromMonday = (dow + 5) % 7
+        return (7 - daysFromMonday).coerceIn(1, 7)
+    }
 
     fun xpForNextLevel(level: Int): Long {
         val safeLevel = level.coerceAtLeast(1)

@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -55,6 +55,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutFromGoogle
 import com.example.ui.components.HudBackground
 import com.example.ui.components.MonarchAscensionDialog
+import com.example.ui.components.PassphraseGateDialog
 import com.example.ui.components.QuestClearedDialog
 import com.example.ui.layout.LocalResponsiveMetrics
 import com.example.ui.layout.ResponsiveMetrics
@@ -223,6 +224,10 @@ private fun SystemQuestShell(
                             onCompletePenalty = viewModel::completePenaltySurvival,
                             onFailPenalty = viewModel::failPenaltyZone,
                             onOpenStatus = { viewModel.selectTab(SystemTab.STATUS) },
+                            onAddCustomExercise = viewModel::addCustomExercise,
+                            onUpdateCustomExerciseReps = viewModel::updateCustomExerciseReps,
+                            onDeleteCustomExercise = viewModel::deleteCustomExercise,
+                            onClaimBossReward = viewModel::claimWeeklyBossReward,
                         )
                         SystemTab.STATUS -> StatusScreen(
                             state = state,
@@ -240,6 +245,8 @@ private fun SystemQuestShell(
                             onStartFreshDay = viewModel::startFreshDayForTesting,
                             onResetProgress = viewModel::resetAllProgress,
                             onSignOut = onSignOut,
+                            onSyncNow = viewModel::syncNow,
+                            onManagePassphrase = viewModel::openPassphraseDialog,
                         )
                     }
                 }
@@ -260,6 +267,14 @@ private fun SystemQuestShell(
             onAccept = viewModel::dismissMonarchAscension,
         )
     }
+
+    PassphraseGateDialog(
+        mode = state.passphraseMode,
+        isBusy = state.isCloudSyncBusy,
+        errorMessage = state.passphraseError,
+        onSubmitPassphrase = viewModel::submitPassphrase,
+        onDismiss = viewModel::dismissPassphraseDialog,
+    )
 }
 
 @Composable
@@ -271,7 +286,7 @@ private fun SystemBottomNav(
         NavigationBarItem(
             selected = selectedTab == SystemTab.QUESTS,
             onClick = { onSelect(SystemTab.QUESTS) },
-            icon = { Icon(Icons.Filled.Assignment, contentDescription = "Quests") },
+            icon = { Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = "Quests") },
             label = { Text("Quests") },
             modifier = Modifier.testTag("nav_quests"),
         )
@@ -309,7 +324,7 @@ private fun SystemSideRail(
         NavigationRailItem(
             selected = selectedTab == SystemTab.QUESTS,
             onClick = { onSelect(SystemTab.QUESTS) },
-            icon = { Icon(Icons.Filled.Assignment, contentDescription = "Quests") },
+            icon = { Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = "Quests") },
             label = { Text("Quests") },
         )
         NavigationRailItem(

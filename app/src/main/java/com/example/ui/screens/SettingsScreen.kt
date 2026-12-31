@@ -26,6 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -80,6 +82,8 @@ fun SettingsScreen(
     onStartFreshDay: () -> Unit,
     onResetProgress: () -> Unit,
     onSignOut: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onManagePassphrase: () -> Unit = {},
 ) {
     val palette = LocalLevelPalette.current
     val metrics = LocalResponsiveMetrics.current
@@ -137,6 +141,39 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.cleared,
                     )
+                    val syncTimeLabel = if (state.lastSyncedAtMs > 0L) {
+                        val fmt = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US)
+                        " · Last backup ${fmt.format(java.util.Date(state.lastSyncedAtMs))}"
+                    } else ""
+                    Text(
+                        text = "Cloud Backup: ${state.cloudSyncStatus}$syncTimeLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.hasCloudSyncKey) palette.glow else SteelBlue,
+                        modifier = Modifier.testTag("cloud_sync_status_text"),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = !state.isCloudSyncBusy,
+                            shape = CutCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("sync_now_button"),
+                        ) {
+                            Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (state.isCloudSyncBusy) "Syncing…" else "Sync Now", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onManagePassphrase,
+                            shape = CutCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.glow.copy(alpha = 0.7f)),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("manage_passphrase_button"),
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (state.hasCloudSyncKey) "Passphrase" else "Set Key", maxLines = 1)
+                        }
+                    }
                     OutlinedButton(
                         onClick = onSignOut,
                         shape = CutCornerShape(8.dp),

@@ -161,6 +161,26 @@ object AchievementsCatalog {
             progressOf = { it.level.toLong() to 100L },
             isUnlocked = { it.level >= 100 },
         ),
+        AchievementBadge(
+            id = "boss_first",
+            title = "Raid Breaker",
+            description = "Defeat your first auto-scaling Weekly Boss Challenge.",
+            category = BadgeCategory.PENALTY,
+            requirementText = "1 Boss Clear",
+            bonusStatPoints = 2,
+            progressOf = { it.bossesDefeatedCount.toLong() to 1L },
+            isUnlocked = { it.bossesDefeatedCount >= 1 },
+        ),
+        AchievementBadge(
+            id = "boss_5",
+            title = "Gate Conqueror",
+            description = "Defeat 5 Weekly Boss Challenges across your training.",
+            category = BadgeCategory.PENALTY,
+            requirementText = "5 Boss Clears",
+            bonusStatPoints = 4,
+            progressOf = { it.bossesDefeatedCount.toLong() to 5L },
+            isUnlocked = { it.bossesDefeatedCount >= 5 },
+        ),
     )
 
     fun unlockedFor(profile: UserProfile): List<AchievementBadge> =

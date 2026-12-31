@@ -1,335 +1,81 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Hunter profile, RPG progression stats, lifetime totals, daily quota targets, and preferences for a single authenticated user.",
+    "EncryptedBackup": {
+      "title": "EncryptedBackup",
+      "description": "Zero-knowledge passphrase-encrypted user backup containing AES-256-GCM ciphertexts for profile, daily quest, logs, custom exercises, and weekly boss state.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Firebase Auth UID of the owner. Immutable after creation."
+          "description": "Immutable Firebase Auth UID of the owning user."
         },
-        "displayName": {
+        "saltBase64": {
           "type": "string",
-          "description": "Player display name (1..60 characters)."
+          "description": "Base64-encoded 16-byte PBKDF2 salt."
         },
-        "level": {
+        "kdfIterations": {
           "type": "integer",
-          "description": "Current RPG level (1..999)."
+          "description": "PBKDF2-HMAC-SHA256 iteration count (256000 to 1000000)."
         },
-        "currentXp": {
+        "keyVersion": {
           "type": "integer",
-          "description": "XP earned toward next level (0..1000000)."
+          "description": "Monotonic key rotation version starting at 1."
         },
-        "rank": {
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Backup schema version starting at 1."
+        },
+        "profileCipher": {
           "type": "string",
-          "enum": ["E", "D", "C", "B", "A", "S", "SM"],
-          "description": "Hunter rank tier (SM unlocks at Level 100)."
+          "description": "AES-256-GCM ciphertext payload for UserProfile."
         },
-        "unspentPoints": {
-          "type": "integer",
-          "description": "Available stat points to allocate (0..5000)."
+        "questCipher": {
+          "type": "string",
+          "description": "AES-256-GCM ciphertext payload for DailyQuest."
         },
-        "strength": {
-          "type": "integer",
-          "description": "Strength attribute (0..9999)."
+        "logsCipher": {
+          "type": "string",
+          "description": "AES-256-GCM ciphertext payload for QuestLogEntry list."
         },
-        "vitality": {
-          "type": "integer",
-          "description": "Vitality attribute (0..9999)."
+        "customExercisesCipher": {
+          "type": "string",
+          "description": "AES-256-GCM ciphertext payload for CustomExercise list."
         },
-        "agility": {
-          "type": "integer",
-          "description": "Agility attribute (0..9999)."
-        },
-        "endurance": {
-          "type": "integer",
-          "description": "Endurance attribute (0..9999)."
-        },
-        "sense": {
-          "type": "integer",
-          "description": "Sense attribute (0..9999)."
-        },
-        "currentStreak": {
-          "type": "integer",
-          "description": "Consecutive cleared quest days."
-        },
-        "longestStreak": {
-          "type": "integer",
-          "description": "Best recorded consecutive streak."
-        },
-        "totalPushUps": {
-          "type": "integer",
-          "description": "Lifetime completed push-ups."
-        },
-        "totalSitUps": {
-          "type": "integer",
-          "description": "Lifetime completed sit-ups."
-        },
-        "totalSquats": {
-          "type": "integer",
-          "description": "Lifetime completed squats."
-        },
-        "totalRunMeters": {
-          "type": "integer",
-          "description": "Lifetime distance run in meters."
-        },
-        "targetPushUps": {
-          "type": "integer",
-          "description": "Default daily push-up goal (1..2000)."
-        },
-        "targetSitUps": {
-          "type": "integer",
-          "description": "Default daily sit-up goal (1..2000)."
-        },
-        "targetSquats": {
-          "type": "integer",
-          "description": "Default daily squat goal (1..2000)."
-        },
-        "targetRunMeters": {
-          "type": "integer",
-          "description": "Default daily running distance goal in meters (100..100000)."
-        },
-        "penaltyModeEnabled": {
-          "type": "boolean",
-          "description": "Whether unfinished daily quests activate a survival Penalty Quest after midnight."
-        },
-        "soundHapticsEnabled": {
-          "type": "boolean",
-          "description": "Whether tactile haptics and subtle cues are enabled."
-        },
-        "alarmEnabled": {
-          "type": "boolean",
-          "description": "Whether the daily quest wake-up alarm notification is enabled."
-        },
-        "alarmHour": {
-          "type": "integer",
-          "description": "Daily alarm hour in 24-hour format (0..23). Defaults to 5 (5:00 AM)."
-        },
-        "alarmMinute": {
-          "type": "integer",
-          "description": "Daily alarm minute (0..59). Defaults to 0."
-        },
-        "penaltiesSurvived": {
-          "type": "integer",
-          "description": "Lifetime count of survived Penalty Quests."
+        "weeklyBossCipher": {
+          "type": "string",
+          "description": "AES-256-GCM ciphertext payload for WeeklyBossChallenge."
         },
         "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp(). Immutable after creation."
+          "type": "timestamp",
+          "description": "Server timestamp when the backup document was first created."
         },
         "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+          "type": "timestamp",
+          "description": "Server timestamp of the most recent encrypted backup sync."
         }
       },
       "required": [
         "userId",
-        "displayName",
-        "level",
-        "currentXp",
-        "rank",
-        "unspentPoints",
-        "strength",
-        "vitality",
-        "agility",
-        "endurance",
-        "sense",
-        "currentStreak",
-        "longestStreak",
-        "totalPushUps",
-        "totalSitUps",
-        "totalSquats",
-        "totalRunMeters",
-        "targetPushUps",
-        "targetSitUps",
-        "targetSquats",
-        "targetRunMeters",
-        "penaltyModeEnabled",
-        "soundHapticsEnabled",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "DailyQuest": {
-      "title": "DailyQuest",
-      "description": "Per-day strength training quest progress and target snapshot keyed by YYYY-MM-DD.",
-      "type": "object",
-      "properties": {
-        "dateKey": {
-          "type": "string",
-          "description": "Local date key in YYYY-MM-DD format matching the document ID."
-        },
-        "pushUps": {
-          "type": "integer",
-          "description": "Completed push-ups today (0..10000)."
-        },
-        "sitUps": {
-          "type": "integer",
-          "description": "Completed sit-ups today (0..10000)."
-        },
-        "squats": {
-          "type": "integer",
-          "description": "Completed squats today (0..10000)."
-        },
-        "runMeters": {
-          "type": "integer",
-          "description": "Completed run distance today in meters (0..200000)."
-        },
-        "stepsCount": {
-          "type": "integer",
-          "description": "Pedometer steps logged today toward running goal."
-        },
-        "questStarted": {
-          "type": "boolean",
-          "description": "Whether the player acknowledged the Start Daily Quest entry portal for this day."
-        },
-        "targetPushUps": {
-          "type": "integer",
-          "description": "Push-up quota snapshot (1..2000)."
-        },
-        "targetSitUps": {
-          "type": "integer",
-          "description": "Sit-up quota snapshot (1..2000)."
-        },
-        "targetSquats": {
-          "type": "integer",
-          "description": "Squat quota snapshot (1..2000)."
-        },
-        "targetRunMeters": {
-          "type": "integer",
-          "description": "Running distance quota snapshot in meters (100..100000)."
-        },
-        "status": {
-          "type": "string",
-          "enum": ["ACTIVE", "CLEARED", "MISSED", "PENALTY_ACTIVE", "PENALTY_CLEARED"],
-          "description": "Lifecycle state of the daily quest."
-        },
-        "rewardClaimed": {
-          "type": "boolean",
-          "description": "Whether the XP and stat points reward for this day has been claimed."
-        },
-        "xpEarned": {
-          "type": "integer",
-          "description": "XP granted for this quest (0..50000)."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp(). Immutable."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "completedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Optional server timestamp recorded when the quest is cleared."
-        }
-      },
-      "required": [
-        "dateKey",
-        "pushUps",
-        "sitUps",
-        "squats",
-        "runMeters",
-        "targetPushUps",
-        "targetSitUps",
-        "targetSquats",
-        "targetRunMeters",
-        "status",
-        "rewardClaimed",
-        "xpEarned",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "PenaltyRecord": {
-      "title": "PenaltyRecord",
-      "description": "Penalty Quest survival timer session triggered by an unfinished daily quest.",
-      "type": "object",
-      "properties": {
-        "sourceDateKey": {
-          "type": "string",
-          "description": "YYYY-MM-DD key of the missed quest that triggered this penalty."
-        },
-        "status": {
-          "type": "string",
-          "enum": ["ACTIVE", "SURVIVED", "FAILED"],
-          "description": "Current penalty state. Terminal once SURVIVED or FAILED."
-        },
-        "durationSeconds": {
-          "type": "integer",
-          "description": "Survival timer duration in seconds (60..86400)."
-        },
-        "deadlineAtMs": {
-          "type": "integer",
-          "description": "Target epoch millis deadline for the survival countdown."
-        },
-        "burpees": {
-          "type": "integer",
-          "description": "Completed penalty burpees (target 50)."
-        },
-        "plankSeconds": {
-          "type": "integer",
-          "description": "Completed penalty plank hold seconds (target 180)."
-        },
-        "mountainClimbers": {
-          "type": "integer",
-          "description": "Completed penalty mountain climbers (target 80)."
-        },
-        "jumpingJacks": {
-          "type": "integer",
-          "description": "Completed penalty jumping jacks (target 100)."
-        },
-        "startedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp(). Immutable."
-        },
-        "resolvedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Optional server timestamp recorded when penalty resolves."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp(). Immutable."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
-      },
-      "required": [
-        "sourceDateKey",
-        "status",
-        "durationSeconds",
-        "deadlineAtMs",
-        "startedAt",
+        "saltBase64",
+        "kdfIterations",
+        "keyVersion",
+        "schemaVersion",
+        "profileCipher",
+        "questCipher",
+        "logsCipher",
+        "customExercisesCipher",
+        "weeklyBossCipher",
         "createdAt",
         "updatedAt"
       ]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Authenticated user's Hunter profile, RPG stats, quotas, and preferences."
-    },
-    "/users/{userId}/quests/{dateKey}": {
-      "schema": { "$ref": "#/entities/DailyQuest" },
-      "description": "Authenticated user's daily strength training quests keyed by YYYY-MM-DD."
-    },
-    "/users/{userId}/penalties/{penaltyId}": {
-      "schema": { "$ref": "#/entities/PenaltyRecord" },
-      "description": "Authenticated user's penalty survival sessions."
+    "/users/{userId}/backup/{backupId}": {
+      "schema": {
+        "$ref": "#/entities/EncryptedBackup"
+      },
+      "description": "Per-user zero-knowledge encrypted backup documents."
     }
   }
 }

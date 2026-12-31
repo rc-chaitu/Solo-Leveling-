@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -30,21 +32,30 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.CustomExercise
 import com.example.data.DailyQuest
 import com.example.data.QuestMath
 import com.example.sensors.PedometerController
+import com.example.ui.components.AddCustomExerciseDialog
 import com.example.ui.components.ChamferedHudFrame
 import com.example.ui.components.HorizontalRepScroller
 import com.example.ui.components.HudAlertBadge
@@ -53,7 +64,9 @@ import com.example.ui.components.HudMetricChip
 import com.example.ui.components.HudProgressBar
 import com.example.ui.components.HunterCrestEmblem
 import com.example.ui.components.RankBadge
+import com.example.ui.components.RestTimerBar
 import com.example.ui.components.StartDailyQuestPortal
+import com.example.ui.components.WeeklyBossCard
 import com.example.ui.layout.LocalResponsiveMetrics
 import com.example.ui.layout.ResponsiveEqualGrid
 import com.example.ui.layout.responsiveWidth
@@ -81,16 +94,24 @@ fun QuestScreen(
     onCompletePenalty: () -> Unit,
     onFailPenalty: () -> Unit,
     onOpenStatus: () -> Unit = {},
+    onAddCustomExercise: (String, Long, String, Long) -> Unit = { _, _, _, _ -> },
+    onUpdateCustomExerciseReps: (String, Long) -> Unit = { _, _ -> },
+    onDeleteCustomExercise: (String) -> Unit = {},
+    onClaimBossReward: () -> Unit = {},
 ) {
     val palette = LocalLevelPalette.current
     val metrics = LocalResponsiveMetrics.current
+    val haptic = LocalHapticFeedback.current
     val quest = state.quest
     val profile = state.profile
+    var showAddExerciseDialog by remember { mutableStateOf(false) }
+
+    val remainingMeters = (quest.targetRunMeters - quest.runMeters).coerceAtLeast(0L)
 
     val activityPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) pedometerController.start()
+        if (granted) pedometerController.start(remainingGoalMeters = remainingMeters)
     }
 
     Column(
@@ -229,14 +250,23 @@ fun QuestScreen(
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !pedometerController.hasActivityPermission()) {
                                     activityPermissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                                 } else {
-                                    pedometerController.start()
+                                    pedometerController.start(remainingGoalMeters = remainingMeters)
                                 }
                             },
                             onPauseResume = {
                                 if (state.pedometer.isPaused) pedometerController.resume() else pedometerController.pause()
                             },
                             onFinish = onFinishPedometer,
-                            onAddSteps = onAddSteps,
+                            onAddSteps = { delta ->
+                                val willComplete = quest.runMeters < quest.targetRunMeters &&
+                                    QuestMath.capRunMeters(quest.runMeters, QuestMath.stepsToMeters(delta), quest.targetRunMeters) >= quest.targetRunMeters
+                                onAddSteps(delta)
+                                if (willComplete) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
                         )
 
                         if (quest.isCleared) {
@@ -302,8 +332,118 @@ fun QuestScreen(
                         }
                     }
                 }
+
+                // Built-in Rest Timer with Haptic Cues
+                RestTimerBar()
+
+                // Custom Exercises Section
+                CustomExercisesCard(
+                    exercises = state.customExercises,
+                    onAddClick = { showAddExerciseDialog = true },
+                    onUpdateReps = onUpdateCustomExerciseReps,
+                    onDelete = onDeleteCustomExercise,
+                )
+
+                // Auto-scaling Weekly Boss Challenge
+                WeeklyBossCard(
+                    boss = state.weeklyBoss,
+                    onClaimBossReward = onClaimBossReward,
+                )
             }
             Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+
+    if (showAddExerciseDialog) {
+        AddCustomExerciseDialog(
+            onAdd = onAddCustomExercise,
+            onDismiss = { showAddExerciseDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun CustomExercisesCard(
+    exercises: List<CustomExercise>,
+    onAddClick: () -> Unit,
+    onUpdateReps: (String, Long) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val palette = LocalLevelPalette.current
+    val haptic = LocalHapticFeedback.current
+    ChamferedHudFrame(penaltyMode = false, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.FitnessCenter, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+                    Text("CUSTOM EXERCISES", style = MaterialTheme.typography.titleMedium, color = palette.iceHighlight)
+                }
+                OutlinedButton(
+                    onClick = onAddClick,
+                    shape = CutCornerShape(6.dp),
+                    modifier = Modifier.height(48.dp).testTag("add_custom_exercise_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add custom exercise", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add")
+                }
+            }
+            if (exercises.isEmpty()) {
+                Text(
+                    text = "Add pull-ups, planks, jumping jacks, or any extra exercise to track alongside the default four.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SteelBlue,
+                )
+            } else {
+                exercises.forEach { ex ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = ex.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.iceHighlight,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "[${ex.currentReps}/${ex.targetReps} ${ex.unit}]",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (ex.isCompleted) palette.cleared else palette.primary,
+                            )
+                            IconButton(
+                                onClick = { onDelete(ex.id) },
+                                modifier = Modifier.testTag("delete_custom_${ex.id}"),
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Remove ${ex.name}", tint = PenaltyCrimsonGlow, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        HorizontalRepScroller(
+                            value = ex.currentReps,
+                            maxTarget = ex.targetReps,
+                            step = ex.step,
+                            completed = ex.isCompleted,
+                            penaltyMode = false,
+                            testTagPrefix = "custom_${ex.id}",
+                            onValueChange = { next ->
+                                if (next >= ex.targetReps && !ex.isCompleted) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onUpdateReps(ex.id, next)
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -319,6 +459,7 @@ private fun RepObjectiveRow(
     onValueChange: (Long) -> Unit,
 ) {
     val palette = LocalLevelPalette.current
+    val haptic = LocalHapticFeedback.current
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -342,7 +483,14 @@ private fun RepObjectiveRow(
             completed = completed,
             penaltyMode = false,
             testTagPrefix = testTagPrefix,
-            onValueChange = { if (enabled) onValueChange(it) },
+            onValueChange = { next ->
+                if (enabled) {
+                    if (next >= target && !completed) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    onValueChange(next)
+                }
+            },
         )
     }
 }

@@ -1,12 +1,12 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 1. Global default-deny safety net
+
+    // Default deny catch-all
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // --- Shared Helpers ---
     function isSignedIn() {
       return request.auth != null;
     }
@@ -16,267 +16,88 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.-]+$');
     }
 
-    function isValidDateKey(key) {
-      return key is string && key.size() == 10 && key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    function isBoundedCipher(value, maxLen) {
+      return value is string && value.size() >= 8 && value.size() <= maxLen;
     }
 
-    function incoming() {
-      return request.resource.data;
+    function hasExactBackupKeys(data) {
+      return data.keys().hasAll([
+        'userId',
+        'saltBase64',
+        'kdfIterations',
+        'keyVersion',
+        'schemaVersion',
+        'profileCipher',
+        'questCipher',
+        'logsCipher',
+        'customExercisesCipher',
+        'weeklyBossCipher',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId',
+        'saltBase64',
+        'kdfIterations',
+        'keyVersion',
+        'schemaVersion',
+        'profileCipher',
+        'questCipher',
+        'logsCipher',
+        'customExercisesCipher',
+        'weeklyBossCipher',
+        'createdAt',
+        'updatedAt'
+      ]);
     }
 
-    function existing() {
-      return resource.data;
+    function isValidEncryptedBackup(data, userId) {
+      return hasExactBackupKeys(data)
+        && data.userId is string && data.userId == userId
+        && data.saltBase64 is string && data.saltBase64.size() >= 16 && data.saltBase64.size() <= 64
+        && data.kdfIterations is int && data.kdfIterations >= 256000 && data.kdfIterations <= 1000000
+        && data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 100000
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && isBoundedCipher(data.profileCipher, 200000)
+        && isBoundedCipher(data.questCipher, 200000)
+        && isBoundedCipher(data.logsCipher, 200000)
+        && isBoundedCipher(data.customExercisesCipher, 200000)
+        && isBoundedCipher(data.weeklyBossCipher, 200000)
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidTimestamp(ts) {
-      return ts is timestamp && ts <= request.time;
-    }
+    match /users/{userId}/backup/{backupId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(backupId);
+      allow list: if isOwner(userId) && isValidId(userId);
 
-    function isValidRank(rank) {
-      return rank in ['E', 'D', 'C', 'B', 'A', 'S', 'SM'];
-    }
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(backupId)
+        && isValidEncryptedBackup(request.resource.data, userId);
 
-    function isValidQuestStatus(status) {
-      return status in ['ACTIVE', 'CLEARED', 'MISSED', 'PENALTY_ACTIVE', 'PENALTY_CLEARED'];
-    }
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(backupId)
+        && isValidEncryptedBackup(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'saltBase64',
+          'kdfIterations',
+          'keyVersion',
+          'schemaVersion',
+          'profileCipher',
+          'questCipher',
+          'logsCipher',
+          'customExercisesCipher',
+          'weeklyBossCipher',
+          'updatedAt'
+        ]);
 
-    function isValidPenaltyStatus(status) {
-      return status in ['ACTIVE', 'SURVIVED', 'FAILED'];
-    }
-
-    function isValidIntRange(value, minVal, maxVal) {
-      return value is int && value >= minVal && value <= maxVal;
-    }
-
-    // --- Validation Blueprints ---
-    function isValidUserProfile(data) {
-      return data.userId is string && data.userId == request.auth.uid &&
-             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
-             isValidIntRange(data.level, 1, 999) &&
-             isValidIntRange(data.currentXp, 0, 1000000) &&
-             isValidRank(data.rank) &&
-             isValidIntRange(data.unspentPoints, 0, 5000) &&
-             isValidIntRange(data.strength, 0, 9999) &&
-             isValidIntRange(data.vitality, 0, 9999) &&
-             isValidIntRange(data.agility, 0, 9999) &&
-             isValidIntRange(data.endurance, 0, 9999) &&
-             isValidIntRange(data.sense, 0, 9999) &&
-             isValidIntRange(data.currentStreak, 0, 100000) &&
-             isValidIntRange(data.longestStreak, 0, 100000) &&
-             isValidIntRange(data.totalPushUps, 0, 10000000) &&
-             isValidIntRange(data.totalSitUps, 0, 10000000) &&
-             isValidIntRange(data.totalSquats, 0, 10000000) &&
-             isValidIntRange(data.totalRunMeters, 0, 100000000) &&
-             isValidIntRange(data.targetPushUps, 1, 2000) &&
-             isValidIntRange(data.targetSitUps, 1, 2000) &&
-             isValidIntRange(data.targetSquats, 1, 2000) &&
-             isValidIntRange(data.targetRunMeters, 100, 100000) &&
-             data.penaltyModeEnabled is bool &&
-             data.soundHapticsEnabled is bool &&
-             (!('alarmEnabled' in data) || data.alarmEnabled is bool) &&
-             (!('alarmHour' in data) || isValidIntRange(data.alarmHour, 0, 23)) &&
-             (!('alarmMinute' in data) || isValidIntRange(data.alarmMinute, 0, 59)) &&
-             (!('penaltiesSurvived' in data) || isValidIntRange(data.penaltiesSurvived, 0, 10000)) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidDailyQuest(data, dateKey) {
-      return isValidDateKey(dateKey) &&
-             data.dateKey is string && data.dateKey == dateKey &&
-             isValidIntRange(data.pushUps, 0, 10000) &&
-             isValidIntRange(data.sitUps, 0, 10000) &&
-             isValidIntRange(data.squats, 0, 10000) &&
-             isValidIntRange(data.runMeters, 0, 200000) &&
-             isValidIntRange(data.targetPushUps, 1, 2000) &&
-             isValidIntRange(data.targetSitUps, 1, 2000) &&
-             isValidIntRange(data.targetSquats, 1, 2000) &&
-             isValidIntRange(data.targetRunMeters, 100, 100000) &&
-             isValidQuestStatus(data.status) &&
-             data.rewardClaimed is bool &&
-             isValidIntRange(data.xpEarned, 0, 50000) &&
-             (!('stepsCount' in data) || isValidIntRange(data.stepsCount, 0, 300000)) &&
-             (!('questStarted' in data) || data.questStarted is bool) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt) &&
-             (!('completedAt' in data) || data.completedAt == null || isValidTimestamp(data.completedAt));
-    }
-
-    function isValidPenaltyRecord(data) {
-      return isValidDateKey(data.sourceDateKey) &&
-             isValidPenaltyStatus(data.status) &&
-             isValidIntRange(data.durationSeconds, 60, 86400) &&
-             data.deadlineAtMs is int && data.deadlineAtMs > 0 &&
-             (!('burpees' in data) || isValidIntRange(data.burpees, 0, 500)) &&
-             (!('plankSeconds' in data) || isValidIntRange(data.plankSeconds, 0, 3600)) &&
-             (!('mountainClimbers' in data) || isValidIntRange(data.mountainClimbers, 0, 1000)) &&
-             (!('jumpingJacks' in data) || isValidIntRange(data.jumpingJacks, 0, 1000)) &&
-             isValidTimestamp(data.startedAt) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt) &&
-             (!('resolvedAt' in data) || data.resolvedAt == null || isValidTimestamp(data.resolvedAt));
-    }
-
-    // --- Collection Rules ---
-    match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
-
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll([
-                         'userId', 'displayName', 'level', 'currentXp', 'rank', 'unspentPoints',
-                         'strength', 'vitality', 'agility', 'endurance', 'sense',
-                         'currentStreak', 'longestStreak',
-                         'totalPushUps', 'totalSitUps', 'totalSquats', 'totalRunMeters',
-                         'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                         'penaltyModeEnabled', 'soundHapticsEnabled', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'displayName', 'level', 'currentXp', 'rank', 'unspentPoints',
-                         'strength', 'vitality', 'agility', 'endurance', 'sense',
-                         'currentStreak', 'longestStreak',
-                         'totalPushUps', 'totalSitUps', 'totalSquats', 'totalRunMeters',
-                         'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                         'penaltyModeEnabled', 'soundHapticsEnabled',
-                         'alarmEnabled', 'alarmHour', 'alarmMinute', 'penaltiesSurvived',
-                         'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidUserProfile(incoming());
-
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       isValidUserProfile(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action: Allocate stat points
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'unspentPoints', 'strength', 'vitality', 'agility', 'endurance', 'sense', 'updatedAt'
-                         ]) ||
-                         // Action: Claim quest reward / progression / streak update
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'level', 'currentXp', 'rank', 'unspentPoints',
-                           'currentStreak', 'longestStreak',
-                           'totalPushUps', 'totalSitUps', 'totalSquats', 'totalRunMeters',
-                           'updatedAt'
-                         ]) ||
-                         // Action: Update settings, alarm & daily quotas (optionally resetting streak on decrease)
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'displayName', 'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                           'penaltyModeEnabled', 'soundHapticsEnabled',
-                           'alarmEnabled', 'alarmHour', 'alarmMinute',
-                           'currentStreak', 'updatedAt'
-                         ]) ||
-                         // Action: Penalty survival or forfeit update
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'currentStreak', 'longestStreak', 'penaltiesSurvived', 'updatedAt'
-                         ])
-                       );
-
-      allow delete: if isOwner(userId) && isValidId(userId);
-
-      // Daily Quests subcollection
-      match /quests/{dateKey} {
-        allow get: if isOwner(userId) && isValidDateKey(dateKey);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidDateKey(dateKey) &&
-                         incoming().keys().hasAll([
-                           'dateKey', 'pushUps', 'sitUps', 'squats', 'runMeters',
-                           'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                           'status', 'rewardClaimed', 'xpEarned', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'dateKey', 'pushUps', 'sitUps', 'squats', 'runMeters',
-                           'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                           'status', 'rewardClaimed', 'xpEarned',
-                           'stepsCount', 'questStarted',
-                           'createdAt', 'updatedAt', 'completedAt'
-                         ]) &&
-                         isValidDailyQuest(incoming(), dateKey);
-
-        allow update: if isOwner(userId) &&
-                         isValidDateKey(dateKey) &&
-                         isValidDailyQuest(incoming(), dateKey) &&
-                         incoming().dateKey == existing().dateKey &&
-                         incoming().createdAt == existing().createdAt &&
-                         (
-                           // Action: Log exercise / pedometer progress & status
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'pushUps', 'sitUps', 'squats', 'runMeters', 'stepsCount', 'status', 'completedAt', 'updatedAt'
-                           ]) ||
-                           // Action: Start daily quest
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'questStarted', 'updatedAt'
-                           ]) ||
-                           // Action: Update daily target quotas (including clamp if decreased)
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'targetPushUps', 'targetSitUps', 'targetSquats', 'targetRunMeters',
-                             'pushUps', 'sitUps', 'squats', 'runMeters', 'stepsCount',
-                             'status', 'completedAt', 'updatedAt'
-                           ]) ||
-                           // Action: Claim reward once
-                           (!existing().rewardClaimed && incoming().diff(existing()).affectedKeys().hasOnly([
-                             'rewardClaimed', 'xpEarned', 'status', 'completedAt', 'updatedAt'
-                           ])) ||
-                           // Action: Transition status
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'completedAt', 'updatedAt'
-                           ])
-                         );
-
-        allow delete: if isOwner(userId) && isValidDateKey(dateKey);
-      }
-
-      // Penalty Survival Records subcollection
-      match /penalties/{penaltyId} {
-        allow get: if isOwner(userId) && isValidId(penaltyId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidId(penaltyId) &&
-                         incoming().keys().hasAll([
-                           'sourceDateKey', 'status', 'durationSeconds', 'deadlineAtMs',
-                           'startedAt', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'sourceDateKey', 'status', 'durationSeconds', 'deadlineAtMs',
-                           'burpees', 'plankSeconds', 'mountainClimbers', 'jumpingJacks',
-                           'startedAt', 'resolvedAt', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().status == 'ACTIVE' &&
-                         isValidPenaltyRecord(incoming());
-
-        allow update: if isOwner(userId) &&
-                         isValidId(penaltyId) &&
-                         isValidPenaltyRecord(incoming()) &&
-                         existing().status == 'ACTIVE' &&
-                         incoming().sourceDateKey == existing().sourceDateKey &&
-                         incoming().startedAt == existing().startedAt &&
-                         incoming().durationSeconds == existing().durationSeconds &&
-                         incoming().deadlineAtMs == existing().deadlineAtMs &&
-                         incoming().createdAt == existing().createdAt &&
-                         (
-                           // Action: Log calisthenics penalty task progress
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'burpees', 'plankSeconds', 'mountainClimbers', 'jumpingJacks', 'updatedAt'
-                           ]) ||
-                           // Action: Resolve penalty to terminal state
-                           (
-                             incoming().status in ['SURVIVED', 'FAILED'] &&
-                             incoming().diff(existing()).affectedKeys().hasOnly([
-                               'status', 'resolvedAt', 'updatedAt'
-                             ])
-                           )
-                         );
-
-        allow delete: if isOwner(userId) && isValidId(penaltyId);
-      }
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(backupId);
     }
   }
 }

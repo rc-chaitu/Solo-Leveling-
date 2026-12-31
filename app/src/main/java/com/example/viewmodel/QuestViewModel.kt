@@ -5,17 +5,28 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alarm.QuestAlarmManager
 import com.example.data.AchievementsCatalog
+import com.example.data.BackupCheckResult
+import com.example.data.CustomExercise
 import com.example.data.DailyQuest
+import com.example.data.EncryptedCloudBackupRepository
 import com.example.data.LocalQuestStore
 import com.example.data.QuestLogEntry
 import com.example.data.QuestMath
 import com.example.data.QuotaChangeType
 import com.example.data.QuotaDraft
+import com.example.data.RemoteEncryptedBackup
 import com.example.data.RewardSummary
 import com.example.data.StatAttribute
 import com.example.data.UserProfile
+import com.example.data.WeeklyBossChallenge
+import com.example.security.CloudKeyDerivation
+import com.example.security.CloudSyncKeyMaterial
+import com.example.security.CloudSyncKeyStore
 import com.example.sensors.PedometerController
 import com.example.sensors.PedometerSessionState
+import com.example.ui.components.PassphraseMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 enum class SystemTab { QUESTS, STATUS, LOG, SYSTEM }
@@ -47,6 +59,16 @@ data class QuestUiState(
     val accountEmail: String? = null,
     val accountDisplayName: String? = null,
     val encryptionLabel: String = "AES-256-GCM · Android Keystore",
+    // Cloud sync & passphrase E2EE
+    val cloudSyncStatus: String = "Local only",
+    val lastSyncedAtMs: Long = 0L,
+    val isCloudSyncBusy: Boolean = false,
+    val hasCloudSyncKey: Boolean = false,
+    val passphraseMode: PassphraseMode = PassphraseMode.NONE,
+    val passphraseError: String? = null,
+    // Custom exercises & weekly boss challenges
+    val customExercises: List<CustomExercise> = emptyList(),
+    val weeklyBoss: WeeklyBossChallenge = QuestMath.generateWeeklyBoss(1),
 )
 
 class QuestViewModel @JvmOverloads constructor(
@@ -58,12 +80,17 @@ class QuestViewModel @JvmOverloads constructor(
 
     private val appContext = application.applicationContext
     private val store = LocalQuestStore(appContext, userId = userId)
+    private val syncKeyStore = CloudSyncKeyStore(appContext, userId = userId)
+    private val cloudRepo = EncryptedCloudBackupRepository(appContext)
     val pedometerController = PedometerController(appContext, viewModelScope)
 
     private val _uiState = MutableStateFlow(QuestUiState())
     val uiState: StateFlow<QuestUiState> = _uiState.asStateFlow()
 
     private var penaltyTimerJob: Job? = null
+    private var autoSyncJob: Job? = null
+    private var activeSyncKey: CloudSyncKeyMaterial? = null
+    private var pendingRemoteBackup: RemoteEncryptedBackup? = null
 
     init {
         val defaultName = accountDisplayName?.takeIf { it.isNotBlank() } ?: "Shadow Candidate"
@@ -86,7 +113,13 @@ class QuestViewModel @JvmOverloads constructor(
             rawLogs
         }
         val loadedQuest = store.loadQuest(reconciledProfile)
+        val loadedCustomExercises = store.loadCustomExercises()
+        val loadedBoss = store.loadWeeklyBoss(reconciledProfile)
         val shouldShowMonarch = reconciledProfile.isMonarchOfStrength && !reconciledProfile.monarchAscensionShown
+        val savedKey = syncKeyStore.loadKeyMaterial()
+        activeSyncKey = savedKey
+        val lastSync = syncKeyStore.getLastSyncedAtMs()
+
         _uiState.value = QuestUiState(
             profile = reconciledProfile,
             quest = loadedQuest,
@@ -95,6 +128,11 @@ class QuestViewModel @JvmOverloads constructor(
             accountEmail = accountEmail,
             accountDisplayName = accountDisplayName,
             encryptionLabel = store.encryptionLabel,
+            cloudSyncStatus = if (savedKey != null) "E2EE Ready" else "Setup passphrase",
+            lastSyncedAtMs = lastSync,
+            hasCloudSyncKey = savedKey != null,
+            customExercises = loadedCustomExercises,
+            weeklyBoss = loadedBoss,
         )
         runCatching {
             QuestAlarmManager.scheduleDailyAlarm(
@@ -111,6 +149,9 @@ class QuestViewModel @JvmOverloads constructor(
         }
         if (loadedQuest.penaltyActive) {
             startPenaltyTicker()
+        }
+        if (userId != "default_local") {
+            initializeCloudSyncState()
         }
     }
 
@@ -270,16 +311,31 @@ class QuestViewModel @JvmOverloads constructor(
                 )
             )
         }
+        val boss = current.weeklyBoss
+        val updatedBoss = if (!boss.defeated) {
+            boss.copy(
+                progressPushUps = (boss.progressPushUps + q.pushUps).coerceAtMost(boss.targetPushUps),
+                progressSitUps = (boss.progressSitUps + q.sitUps).coerceAtMost(boss.targetSitUps),
+                progressSquats = (boss.progressSquats + q.squats).coerceAtMost(boss.targetSquats),
+                progressRunMeters = (boss.progressRunMeters + q.runMeters).coerceAtMost(boss.targetRunMeters),
+            )
+        } else {
+            boss
+        }
+
         val newLogs = generatedLogs + current.logs
         store.saveProfile(updatedProfile)
         store.saveQuest(clearedQuest)
         store.saveLogs(newLogs)
+        store.saveWeeklyBoss(updatedBoss)
+        scheduleCloudSync()
 
         _uiState.update {
             it.copy(
                 profile = updatedProfile,
                 quest = clearedQuest,
                 logs = newLogs,
+                weeklyBoss = updatedBoss,
                 rewardSummary = RewardSummary(
                     xpGained = xpGain,
                     statPointsGained = statGain + totalBonusFromBadges,
@@ -294,6 +350,351 @@ class QuestViewModel @JvmOverloads constructor(
             )
         }
     }
+
+    // endregion
+
+    // region === WEEKLY BOSS & CUSTOM EXERCISES ===
+
+    fun claimWeeklyBossReward() {
+        val current = _uiState.value
+        val boss = current.weeklyBoss
+        if (boss.defeated || !boss.allTargetsComplete) return
+        val p = current.profile
+        val prevLevel = p.level
+        val (newLevel, newXp) = QuestMath.applyXp(p.level, p.currentXp, boss.bonusXp)
+        val progressed = p.copy(
+            level = newLevel,
+            currentXp = newXp,
+            availableStatPoints = p.availableStatPoints + boss.bonusStatPoints,
+            bossesDefeatedCount = p.bossesDefeatedCount + 1,
+        )
+        val (updatedProfile, newlyUnlocked) = AchievementsCatalog.reconcile(progressed)
+        val defeatedBoss = boss.copy(defeated = true)
+        val nowMs = System.currentTimeMillis()
+        val bossLog = QuestLogEntry(
+            id = UUID.randomUUID().toString(),
+            dateKey = QuestMath.todayKey(),
+            timestampMs = nowMs,
+            type = "BOSS_DEFEATED",
+            summary = "Defeated ${boss.bossName} (Rank ${boss.rankCode}) · +${boss.bonusXp} XP · +${boss.bonusStatPoints} PTS",
+            xpEarned = boss.bonusXp,
+        )
+        val unlockLogs = newlyUnlocked.mapIndexed { idx, badge ->
+            QuestLogEntry(
+                id = UUID.randomUUID().toString(),
+                dateKey = QuestMath.todayKey(),
+                timestampMs = nowMs + 1 + idx,
+                type = "ACHIEVEMENT_UNLOCKED",
+                summary = "Achievement unlocked: ${badge.title} (+${badge.bonusStatPoints} PTS)",
+            )
+        }
+        val newLogs = unlockLogs + bossLog + current.logs
+        store.saveProfile(updatedProfile)
+        store.saveWeeklyBoss(defeatedBoss)
+        store.saveLogs(newLogs)
+        scheduleCloudSync()
+
+        _uiState.update {
+            it.copy(
+                profile = updatedProfile,
+                weeklyBoss = defeatedBoss,
+                logs = newLogs,
+                showMonarchAscensionDialog = updatedProfile.isMonarchOfStrength && !updatedProfile.monarchAscensionShown,
+                statusBanner = "WEEKLY BOSS DEFEATED! +${boss.bonusXp} XP and +${boss.bonusStatPoints} Stat PTS earned.",
+            )
+        }
+    }
+
+    fun addCustomExercise(name: String, targetReps: Long, unit: String, step: Long) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        val newExercise = CustomExercise(
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
+            targetReps = targetReps.coerceIn(1L, 5000L),
+            currentReps = 0L,
+            unit = unit.trim().ifBlank { "reps" },
+            step = step.coerceIn(1L, 100L),
+        )
+        _uiState.update { current ->
+            val updated = current.customExercises + newExercise
+            store.saveCustomExercises(updated)
+            scheduleCloudSync()
+            current.copy(customExercises = updated, statusBanner = "Added custom exercise: ${newExercise.name}.")
+        }
+    }
+
+    fun updateCustomExerciseReps(exerciseId: String, newReps: Long) {
+        _uiState.update { current ->
+            val updated = current.customExercises.map { ex ->
+                if (ex.id == exerciseId) ex.copy(currentReps = newReps.coerceIn(0L, ex.targetReps)) else ex
+            }
+            store.saveCustomExercises(updated)
+            scheduleCloudSync()
+            current.copy(customExercises = updated)
+        }
+    }
+
+    fun deleteCustomExercise(exerciseId: String) {
+        _uiState.update { current ->
+            val updated = current.customExercises.filterNot { it.id == exerciseId }
+            store.saveCustomExercises(updated)
+            scheduleCloudSync()
+            current.copy(customExercises = updated)
+        }
+    }
+
+    // endregion
+
+    // region === ZERO-KNOWLEDGE ENCRYPTED CLOUD SYNC ===
+
+    private fun initializeCloudSyncState() {
+        viewModelScope.launch {
+            when (val res = cloudRepo.fetchBackup(expectedUserId = userId)) {
+                is BackupCheckResult.Found -> {
+                    pendingRemoteBackup = res.backup
+                    val currentKey = activeSyncKey
+                    if (currentKey == null) {
+                        _uiState.update {
+                            it.copy(
+                                passphraseMode = PassphraseMode.UNLOCK_EXISTING,
+                                passphraseError = null,
+                                cloudSyncStatus = "Locked · Passphrase needed",
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                cloudSyncStatus = "Synced · Encrypted",
+                                lastSyncedAtMs = maxOf(it.lastSyncedAtMs, res.backup.updatedAtMs),
+                            )
+                        }
+                    }
+                }
+                is BackupCheckResult.NotFound -> {
+                    pendingRemoteBackup = null
+                    if (activeSyncKey == null) {
+                        _uiState.update {
+                            it.copy(
+                                passphraseMode = PassphraseMode.SETUP_NEW,
+                                passphraseError = null,
+                                cloudSyncStatus = "Setup recovery passphrase",
+                            )
+                        }
+                    } else {
+                        syncNow()
+                    }
+                }
+                is BackupCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            cloudSyncStatus = if (activeSyncKey != null) "Offline · Pending sync" else "Local encrypted",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openPassphraseDialog() {
+        val mode = when {
+            activeSyncKey != null -> PassphraseMode.CHANGE_PASSPHRASE
+            pendingRemoteBackup != null -> PassphraseMode.UNLOCK_EXISTING
+            else -> PassphraseMode.SETUP_NEW
+        }
+        _uiState.update { it.copy(passphraseMode = mode, passphraseError = null) }
+    }
+
+    fun dismissPassphraseDialog() {
+        _uiState.update { it.copy(passphraseMode = PassphraseMode.NONE, passphraseError = null) }
+    }
+
+    fun submitPassphrase(passphraseInput: String) {
+        val mode = _uiState.value.passphraseMode
+        if (mode == PassphraseMode.NONE) return
+        val chars = passphraseInput.toCharArray()
+        _uiState.update { it.copy(isCloudSyncBusy = true, passphraseError = null) }
+
+        viewModelScope.launch {
+            try {
+                when (mode) {
+                    PassphraseMode.UNLOCK_EXISTING -> {
+                        val remote = pendingRemoteBackup ?: run {
+                            _uiState.update { it.copy(isCloudSyncBusy = false, passphraseError = "Backup metadata unavailable. Try again.") }
+                            return@launch
+                        }
+                        val salt = CloudKeyDerivation.decodeBase64(remote.saltBase64)
+                        val derived = withContext(Dispatchers.Default) {
+                            CloudKeyDerivation.deriveKey(chars, salt, remote.kdfIterations)
+                        }
+                        val decrypted = withContext(Dispatchers.Default) { remote.decryptWith(derived) }
+                        if (decrypted == null) {
+                            derived.fill(0)
+                            _uiState.update {
+                                it.copy(
+                                    isCloudSyncBusy = false,
+                                    passphraseError = "Incorrect recovery passphrase. Please try again.",
+                                )
+                            }
+                            return@launch
+                        }
+                        val material = CloudSyncKeyMaterial(
+                            keyBytes = derived,
+                            saltBase64 = remote.saltBase64,
+                            kdfIterations = remote.kdfIterations,
+                            keyVersion = remote.keyVersion,
+                        )
+                        syncKeyStore.saveKeyMaterial(material)
+                        syncKeyStore.setLastSyncedAtMs(remote.updatedAtMs)
+                        activeSyncKey?.zeroize()
+                        activeSyncKey = material
+                        store.importSnapshot(decrypted)
+                        val restoredProfile = store.loadProfile(accountDisplayName ?: "Shadow Candidate")
+                        val restoredQuest = store.loadQuest(restoredProfile)
+                        val restoredLogs = store.loadLogs()
+                        val restoredCustom = store.loadCustomExercises()
+                        val restoredBoss = store.loadWeeklyBoss(restoredProfile)
+
+                        _uiState.update {
+                            it.copy(
+                                profile = restoredProfile,
+                                quest = restoredQuest,
+                                logs = restoredLogs,
+                                customExercises = restoredCustom,
+                                weeklyBoss = restoredBoss,
+                                hasCloudSyncKey = true,
+                                lastSyncedAtMs = remote.updatedAtMs,
+                                cloudSyncStatus = "Restored · Encrypted",
+                                passphraseMode = PassphraseMode.NONE,
+                                passphraseError = null,
+                                isCloudSyncBusy = false,
+                                statusBanner = "Encrypted cloud backup unlocked and restored!",
+                            )
+                        }
+                    }
+
+                    PassphraseMode.SETUP_NEW, PassphraseMode.CHANGE_PASSPHRASE -> {
+                        val salt = CloudKeyDerivation.generateSalt()
+                        val derived = withContext(Dispatchers.Default) {
+                            CloudKeyDerivation.deriveKey(chars, salt, CloudKeyDerivation.DEFAULT_KDF_ITERATIONS)
+                        }
+                        val nextVersion = (activeSyncKey?.keyVersion ?: 0) + 1
+                        val material = CloudSyncKeyMaterial(
+                            keyBytes = derived,
+                            saltBase64 = CloudKeyDerivation.encodeBase64(salt),
+                            kdfIterations = CloudKeyDerivation.DEFAULT_KDF_ITERATIONS,
+                            keyVersion = nextVersion,
+                        )
+                        syncKeyStore.saveKeyMaterial(material)
+                        activeSyncKey?.zeroize()
+                        activeSyncKey = material
+                        val snapshot = store.exportSnapshot(_uiState.value.profile)
+                        val uploadRes = cloudRepo.uploadBackup(
+                            snapshot = snapshot,
+                            keyMaterial = material,
+                            createNew = if (mode == PassphraseMode.SETUP_NEW) true else null,
+                        )
+                        uploadRes.onSuccess { ts ->
+                            syncKeyStore.setLastSyncedAtMs(ts)
+                            _uiState.update {
+                                it.copy(
+                                    hasCloudSyncKey = true,
+                                    lastSyncedAtMs = ts,
+                                    cloudSyncStatus = "Synced · E2EE Active",
+                                    passphraseMode = PassphraseMode.NONE,
+                                    isCloudSyncBusy = false,
+                                    statusBanner = if (mode == PassphraseMode.CHANGE_PASSPHRASE) {
+                                        "Recovery passphrase updated & backup re-encrypted."
+                                    } else {
+                                        "Encrypted cloud backup enabled!"
+                                    },
+                                )
+                            }
+                        }.onFailure { err ->
+                            _uiState.update {
+                                it.copy(
+                                    hasCloudSyncKey = true,
+                                    cloudSyncStatus = "Saved locally · Sync retry pending",
+                                    passphraseMode = PassphraseMode.NONE,
+                                    isCloudSyncBusy = false,
+                                    statusBanner = "Passphrase saved locally. Cloud sync will retry when online (${err.message}).",
+                                )
+                            }
+                        }
+                    }
+                    PassphraseMode.NONE -> Unit
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCloudSyncBusy = false,
+                        passphraseError = e.message ?: "Unable to process recovery passphrase.",
+                    )
+                }
+            } finally {
+                chars.fill('\u0000')
+            }
+        }
+    }
+
+    fun syncNow() {
+        val material = activeSyncKey ?: run {
+            openPassphraseDialog()
+            return
+        }
+        if (_uiState.value.isCloudSyncBusy) return
+        _uiState.update { it.copy(isCloudSyncBusy = true, cloudSyncStatus = "Syncing…") }
+        viewModelScope.launch {
+            val snapshot = store.exportSnapshot(_uiState.value.profile)
+            cloudRepo.uploadBackup(snapshot, material)
+                .onSuccess { ts ->
+                    syncKeyStore.setLastSyncedAtMs(ts)
+                    _uiState.update {
+                        it.copy(
+                            isCloudSyncBusy = false,
+                            lastSyncedAtMs = ts,
+                            cloudSyncStatus = "Synced · E2EE Active",
+                            statusBanner = "Progress encrypted and backed up to cloud.",
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(
+                            isCloudSyncBusy = false,
+                            cloudSyncStatus = "Offline · Pending sync",
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun scheduleCloudSync() {
+        if (userId == "default_local" || activeSyncKey == null) return
+        autoSyncJob?.cancel()
+        autoSyncJob = viewModelScope.launch {
+            delay(1800L)
+            val material = activeSyncKey ?: return@launch
+            val snapshot = store.exportSnapshot(_uiState.value.profile)
+            cloudRepo.uploadBackup(snapshot, material)
+                .onSuccess { ts ->
+                    syncKeyStore.setLastSyncedAtMs(ts)
+                    _uiState.update {
+                        it.copy(
+                            lastSyncedAtMs = ts,
+                            cloudSyncStatus = "Synced · E2EE Active",
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(cloudSyncStatus = "Offline · Pending sync") }
+                }
+        }
+    }
+
+    // endregion
 
     // endregion
 
@@ -612,6 +1013,9 @@ class QuestViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         penaltyTimerJob?.cancel()
+        autoSyncJob?.cancel()
+        activeSyncKey?.zeroize()
+        activeSyncKey = null
         pedometerController.stopListeningOnly()
         super.onCleared()
     }
